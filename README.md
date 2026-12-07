@@ -1,8 +1,10 @@
 # image-convereters
-convert image formats to other formats
 
-currently supports:
-- [x] SVG -> PNG
-- [x] SVG -> JPEG
-- [x] PDF -> PNG
-- [x] PDF -> JPEG
+Convert image formats to other formats.
+
+Currently supports:
+
+- [X] SVG → PNG
+- [X] SVG → JPEG
+- [X] PDF → PNG
+- [X] PDF → JPEG
