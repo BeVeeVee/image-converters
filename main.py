@@ -1,9 +1,15 @@
 import curses
+import io
 from pathlib import Path
-from cairosvg import svg2png
+from cairosvg import svg2png  # type: ignore
+import pymupdf  # PyMuPDF
+from PIL import Image
 
 
-def pick_svg_file(start_dir: str = ".") -> Path | None:
+SUPPORTED_EXTENSIONS = {".svg", ".pdf", ".jpg", ".jpeg", ".png"}
+
+
+def pick_file_to_convert(start_dir: str = ".") -> Path | None:
     def _menu(stdscr):
         curses.curs_set(0)
         curses.init_pair(1, curses.COLOR_BLACK, curses.COLOR_CYAN)
@@ -22,12 +28,13 @@ def pick_svg_file(start_dir: str = ".") -> Path | None:
             for item in items:
                 if item.is_dir():
                     entries.append((f"{item.name}/", item, True))
-                elif item.is_file() and item.suffix.lower() == ".svg":
+                elif item.is_file() and item.suffix.lower() in SUPPORTED_EXTENSIONS:
                     entries.append((item.name, item, False))
 
             if not entries:
                 entries.append(
-                    ("(no .svg files or folders here)", current_dir, False))
+                    ("(no .svg/.pdf files or folders here)", current_dir, False)
+                )
 
             index = max(0, min(index, len(entries) - 1))
 
@@ -73,46 +80,106 @@ def pick_svg_file(start_dir: str = ".") -> Path | None:
     return curses.wrapper(_menu)
 
 
-def prompt_output_filename(source_path: Path) -> str:
-    """Ask the user for the output PNG filename, defaulting to <stem>.png."""
-    default_path = source_path.with_suffix(".png")
+def prompt_output_format() -> str:
+    """Ask the user to choose between PNG and JPEG output."""
+    while True:
+        choice = input(
+            "Output format [png/jpg] (default: png): ").strip().lower()
+        if choice in ("", "png"):
+            return "png"
+        if choice in ("jpg", "jpeg"):
+            return "jpg"
+        print("Invalid choice. Please enter 'png' or 'jpg'.")
+
+
+def prompt_output_path(source_path: Path, output_format: str) -> Path:
+    """Ask the user for the output path/base filename."""
+    ext = f".{output_format}"
+    default_path = source_path.with_suffix(ext)
     raw = input(
-        f"Output PNG filename [{default_path.name}] (in {source_path.parent}): "
+        f"Output filename [{default_path.name}] (in {source_path.parent}): "
     ).strip()
 
     if not raw:
-        return str(default_path)
+        return default_path
 
     chosen = Path(raw)
-    if chosen.suffix.lower() != ".png":
-        chosen = chosen.with_suffix(".png")
+    valid_suffixes = {".png"} if output_format == "png" else {".jpg", ".jpeg"}
+    if chosen.suffix.lower() not in valid_suffixes:
+        chosen = chosen.with_suffix(ext)
 
-    # If only a filename was typed, save it alongside the source SVG
     if len(chosen.parts) == 1:
         chosen = source_path.parent / chosen
 
-    return str(chosen)
+    return chosen
 
 
-def load_svg(file_path: Path) -> bytes:
-    """Read SVG file bytes."""
-    return file_path.read_bytes()
+def save_pil_image(img: Image.Image, output_path: Path, output_format: str) -> None:
+    """Save a PIL Image as PNG or JPEG (flattening alpha to white for JPEG)."""
+    if output_format == "jpg":
+        if img.mode in ("RGBA", "LA") or (
+            img.mode == "P" and "transparency" in img.info
+        ):
+            rgba_img = img.convert("RGBA")
+            background = Image.new("RGB", rgba_img.size, (255, 255, 255))
+            background.paste(rgba_img, mask=rgba_img.split()[3])
+            img = background
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        img.save(output_path, format="JPEG", quality=95)
+    else:
+        img.save(output_path, format="PNG")
 
 
-def convert_image(svg_code: bytes, filename: str) -> None:
-    svg2png(bytestring=svg_code, write_to=filename)
-    print(f"Saved PNG to: {filename}")
+def convert_svg(source_path: Path, output_path: Path, output_format: str) -> None:
+    svg_bytes = source_path.read_bytes()
+    if output_format == "png":
+        svg2png(bytestring=svg_bytes, write_to=str(output_path))
+    else:
+        png_bytes = svg2png(bytestring=svg_bytes)
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            save_pil_image(img, output_path, "jpg")
+    print(f"Saved {output_format.upper()} to: {output_path}")
+
+
+def convert_pdf(
+    source_path: Path, output_path: Path, output_format: str, dpi: int = 150
+) -> None:
+    with pymupdf.open(source_path) as doc:
+        page_count = len(doc)
+        if page_count == 0:
+            print("PDF has no pages.")
+            return
+
+        for i, page in enumerate(doc):
+            pix = page.get_pixmap(dpi=dpi)
+            img = Image.open(io.BytesIO(pix.tobytes("png")))
+
+            if page_count == 1:
+                page_output = output_path
+            else:
+                page_output = output_path.with_name(
+                    f"{output_path.stem}_page_{i + 1}{output_path.suffix}"
+                )
+
+            save_pil_image(img, page_output, output_format)
+            print(f"Saved {output_format.upper()} to: {page_output}")
 
 
 def main() -> None:
-    selected_path = pick_svg_file(".")
+    selected_path = pick_file_to_convert(".")
     if not selected_path:
         print("No file selected.")
         return
 
-    svg_code = load_svg(selected_path)
-    output_filename = prompt_output_filename(selected_path)
-    convert_image(svg_code, output_filename)
+    output_format = prompt_output_format()
+    output_path = prompt_output_path(selected_path, output_format)
+
+    ext = selected_path.suffix.lower()
+    if ext == ".svg":
+        convert_svg(selected_path, output_path, output_format)
+    elif ext == ".pdf":
+        convert_pdf(selected_path, output_path, output_format)
 
 
 if __name__ == "__main__":
