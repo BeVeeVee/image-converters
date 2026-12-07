@@ -3,5 +3,6 @@ convert image formats to other formats
 
 currently supports:
 - [x] SVG -> PNG
-- [ ] SVG -> JPEG
-- [ ] ...
+- [x] SVG -> JPEG
+- [x] PDF -> PNG
+- [x] PDF -> JPEG
